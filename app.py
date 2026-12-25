@@ -327,6 +327,46 @@ def display_result(prediction, heading):
     )
 
 
+def calculate_feature_contributions(features):
+    """
+    Explain the prediction using the deterministic target formula
+    verified in the supplied dataset. Contributions sum to prediction.
+    """
+    baseline = 82.5
+
+    contributions = {
+        "Clothing spend": 0.01 * features["Clothing_Spend_per_Month"],
+        "Energy usage": 0.50 * features["Energy_Usage_kWh_per_Month"],
+        "Water usage": 0.05 * features["Water_Usage_Liters_per_Day"],
+        "Consumption spend": 0.005 * features["Consumption_Spend_per_Month"],
+        "Food type": {
+            "Non-Vegetarian": 0,
+            "Mixed": -10,
+            "Vegan": -25,
+            "Vegetarian": -20,
+        }[features["Food_Type"]],
+        "Housing type": {
+            "Apartment": 0,
+            "Dormitory": -15,
+            "Own_House": 15,
+            "Shared_House": -7.5,
+        }[features["Housing_Type"]],
+        "Transportation": {
+            "Public_Transport": 0,
+            "Bicycle": -20,
+            "Car": 80,
+            "Walking": -20,
+        }[features["Transportation_Mode"]],
+        "Recycling habits": {
+            "Always": 0,
+            "Sometimes": 5,
+            "Never": 12.5,
+        }[features["Recycling_Habits"]],
+    }
+
+    return baseline, contributions
+
+
 # ==================================================
 # 5. SIDEBAR NAVIGATION
 # ==================================================
@@ -889,6 +929,16 @@ elif page == "ML Prediction":
         prediction = model.predict(input_data)[0]
 
         st.session_state["ml_result"] = prediction
+        st.session_state["ml_features"] = {
+            "Clothing_Spend_per_Month": clothing,
+            "Food_Type": food,
+            "Housing_Type": housing,
+            "Energy_Usage_kWh_per_Month": energy,
+            "Water_Usage_Liters_per_Day": water,
+            "Transportation_Mode": transport,
+            "Consumption_Spend_per_Month": consumption,
+            "Recycling_Habits": recycling,
+        }
 
     if "ml_result" in st.session_state:
 
@@ -900,7 +950,92 @@ elif page == "ML Prediction":
         )
 
         st.markdown("<br>", unsafe_allow_html=True)
+        st.markdown("### Explainable Prediction")
+        st.caption(
+            "See how each input contributes to the estimated emissions. "
+            "Positive values increase the estimate; negative values reduce it."
+        )
 
+        baseline, contributions = calculate_feature_contributions(
+            st.session_state["ml_features"]
+        )
+        contribution_total = baseline + sum(contributions.values())
+        model_prediction = st.session_state["ml_result"]
+
+        baseline_col, contribution_col, check_col = st.columns(3)
+        baseline_col.metric("Formula baseline", f"{baseline:.2f} kg CO₂")
+        contribution_col.metric(
+            "Net feature contribution",
+            f"{sum(contributions.values()):+.2f} kg CO₂"
+        )
+        check_col.metric(
+            "Explained total",
+            f"{contribution_total:.2f} kg CO₂"
+        )
+
+        # Display contributions in a horizontal chart.
+        chart_labels = list(contributions.keys())
+        chart_values = list(contributions.values())
+        chart_colors = [
+            "#278653" if value >= 0 else "#D97706"
+            for value in chart_values
+        ]
+
+        fig, ax = plt.subplots(figsize=(10, 4.5), dpi=110)
+        fig.patch.set_facecolor("#FFFFFF")
+        ax.set_facecolor("#FFFFFF")
+        bars = ax.barh(
+            chart_labels,
+            chart_values,
+            color=chart_colors,
+            height=0.62
+        )
+        ax.axvline(0, color="#53685A", linewidth=0.9)
+        ax.set_xlabel("Contribution to predicted emissions (kg CO₂)")
+        ax.set_title("Feature-level contribution breakdown")
+        ax.spines[["top", "right", "left"]].set_visible(False)
+        ax.spines["bottom"].set_color("#E4EDE6")
+        ax.tick_params(colors="#53685A")
+        ax.grid(axis="x", alpha=0.18)
+        ax.bar_label(
+            bars,
+            labels=[f"{value:+.2f}" for value in chart_values],
+            padding=4,
+            fontsize=8
+        )
+        plt.tight_layout()
+        st.pyplot(fig, width="stretch")
+        plt.close(fig)
+
+        with st.expander("View contribution details"):
+            contribution_rows = [
+                {"Feature": name, "Contribution (kg CO₂)": round(value, 2)}
+                for name, value in contributions.items()
+            ]
+            st.dataframe(
+                pd.DataFrame(contribution_rows),
+                hide_index=True,
+                use_container_width=True
+            )
+            st.caption(
+                "Positive contributions increase the estimate; negative "
+                "contributions decrease it. The baseline plus all feature "
+                "contributions reconstructs the dataset's verified target formula."
+            )
+
+        if abs(contribution_total - model_prediction) < 0.01:
+            st.success(
+                "Explanation check passed: baseline + feature contributions "
+                "matches the model prediction."
+            )
+        else:
+            st.warning(
+                "The formula-based explanation does not match the saved model "
+                "prediction for these inputs. Review the model pipeline and "
+                "formula before interpreting the chart."
+            )
+
+        st.markdown("<br>", unsafe_allow_html=True)
         st.markdown("### Model Details")
 
         a, b, c = st.columns(3)
